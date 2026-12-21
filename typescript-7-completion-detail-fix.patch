@@ -1,0 +1,173 @@
+diff --git a/tsc/internal/fourslash/tests/completionDetailsBeforeCallExpression_test.go b/tsc/internal/fourslash/tests/completionDetailsBeforeCallExpression_test.go
+new file mode 100644
+index 0000000000..a15fa2a568
+--- /dev/null
++++ b/tsc/internal/fourslash/tests/completionDetailsBeforeCallExpression_test.go
+@@ -0,0 +1,92 @@
++package fourslash_test
++
++import (
++	"testing"
++
++	"github.com/microsoft/TypeScript/tsc/internal/fourslash"
++	. "github.com/microsoft/TypeScript/tsc/internal/fourslash/tests/util"
++	"github.com/microsoft/TypeScript/tsc/internal/lsp/lsproto"
++	"github.com/microsoft/TypeScript/tsc/internal/testutil"
++)
++
++func TestCompletionDetailsBeforeCallExpression(t *testing.T) {
++	t.Parallel()
++	defer testutil.RecoverAndFail(t, "Panic on fourslash test")
++	const content = `// @strict: true
++interface Callable {
++	/** Call A */
++	(x: number): string;
++}
++interface Foo {
++	a: Callable;
++	bar: { y: string };
++	fn: () => string;
++	maybe: number | Callable;
++	nullable: Callable | null;
++	prop: { x: number };
++	overloaded(x: number): number;
++	overloaded(x: string): string;
++}
++declare const foo: Foo;
++declare function bar(): void;
++
++foo./*1*/
++bar();
++foo./*2*/a(1);
++new foo./*3*/a(1);
++if (typeof foo.maybe === "function") {
++	foo./*4*/maybe(1);
++}
++foo./*5*/nullable?.(1);`
++	f, done := fourslash.NewFourslash(t, nil /*capabilities*/, content)
++	defer done()
++	f.VerifyCompletions(t, "1", &fourslash.CompletionsExpectedList{
++		ItemDefaults: &fourslash.CompletionsExpectedItemDefaults{
++			CommitCharacters: &DefaultCommitCharacters,
++			EditRange:        Ignored,
++		},
++		Items: &fourslash.CompletionsExpectedItems{
++			Exact: []fourslash.CompletionsExpectedItem{
++				&lsproto.CompletionItem{Label: "a", Detail: new("(property) Foo.a: Callable")},
++				&lsproto.CompletionItem{Label: "bar", Detail: new("(property) Foo.bar: {\n    y: string;\n}")},
++				&lsproto.CompletionItem{Label: "fn", Detail: new("(property) Foo.fn: () => string")},
++				&lsproto.CompletionItem{Label: "maybe", Detail: new("(property) Foo.maybe: number | Callable")},
++				&lsproto.CompletionItem{Label: "nullable", Detail: new("(property) Foo.nullable: Callable | null")},
++				&lsproto.CompletionItem{Label: "overloaded", Detail: new("(method) Foo.overloaded(x: number): number\n(method) Foo.overloaded(x: string): string")},
++				&lsproto.CompletionItem{Label: "prop", Detail: new("(property) Foo.prop: {\n    x: number;\n}")},
++			},
++		},
++	})
++	f.VerifyCompletions(t, "2", &fourslash.CompletionsExpectedList{
++		ItemDefaults: &fourslash.CompletionsExpectedItemDefaults{
++			CommitCharacters: &DefaultCommitCharacters,
++			EditRange:        Ignored,
++		},
++		Items: &fourslash.CompletionsExpectedItems{
++			Includes: []fourslash.CompletionsExpectedItem{
++				&lsproto.CompletionItem{
++					Label:  "a",
++					Detail: new("(property) Foo.a: (x: number) => string"),
++					Documentation: &lsproto.StringOrMarkupContent{
++						MarkupContent: &lsproto.MarkupContent{Kind: lsproto.MarkupKindMarkdown, Value: "Call A"},
++					},
++				},
++				&lsproto.CompletionItem{Label: "prop", Detail: new("(property) Foo.prop: {\n    x: number;\n}")},
++			},
++		},
++	})
++	f.VerifyCompletions(t, "3", &fourslash.CompletionsExpectedList{
++		ItemDefaults: &fourslash.CompletionsExpectedItemDefaults{
++			CommitCharacters: &DefaultCommitCharacters,
++			EditRange:        Ignored,
++		},
++		Items: &fourslash.CompletionsExpectedItems{
++			Includes: []fourslash.CompletionsExpectedItem{
++				&lsproto.CompletionItem{Label: "a", Detail: new("(property) Foo.a: Callable")},
++				&lsproto.CompletionItem{Label: "prop", Detail: new("(property) Foo.prop: {\n    x: number;\n}")},
++			},
++		},
++	})
++	f.VerifyQuickInfoAt(t, "4", "(property) Foo.maybe: (x: number) => string", "Call A")
++	f.VerifyQuickInfoAt(t, "5", "(property) Foo.nullable: (x: number) => string | undefined", "Call A")
++}
+diff --git a/tsc/internal/ls/hover.go b/tsc/internal/ls/hover.go
+index 6ed90f4416..e609affdd5 100644
+--- a/tsc/internal/ls/hover.go
++++ b/tsc/internal/ls/hover.go
+@@ -210,7 +210,7 @@ func (l *LanguageService) documentationLocationMapper(feature spanmap.Feature) d
+ // formatted for contentFormat. commentOnly restricts the result to the JSDoc summary, excluding the
+ // @tag section.
+ func getDocumentationForSymbol(getMappedLocation documentationLocationMapper, c *checker.Checker, symbol *ast.Symbol, node *ast.Node, declaration *ast.Node, contentFormat lsproto.MarkupKind, commentOnly bool) string {
+-	documentation := documentationFromSignature(getMappedLocation, c, symbol, getCallOrNewExpression(node), node, contentFormat, commentOnly)
++	documentation := documentationFromSignature(getMappedLocation, c, symbol, getCallOrNewExpression(c, symbol, node), node, contentFormat, commentOnly)
+ 	if documentation != "" {
+ 		return documentation
+ 	}
+@@ -750,7 +750,7 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+ 				}
+ 				dpw.WritePunctuation(": ")
+ 			}
+-			if callNode := getCallOrNewExpression(node); callNode != nil {
++			if callNode := getCallOrNewExpression(c, symbol, node); callNode != nil {
+ 				flags := typeFormatFlags | checker.TypeFormatFlagsWriteTypeArgumentsOfSignature | checker.TypeFormatFlagsWriteArrowStyleSignature
+ 				if ast.IsCallExpression(callNode) {
+ 					flags |= checker.TypeFormatFlagsWriteCallStyleSignature
+@@ -821,7 +821,7 @@ func getQuickInfoAndDeclarationAtLocation(c *checker.Checker, symbol *ast.Symbol
+ 				writeSignatures(signatures, "constructor ", false, symbol)
+ 			} else {
+ 				var signatures []*checker.Signature
+-				if flags&ast.SymbolFlagsClass != 0 && getCallOrNewExpression(node) != nil {
++				if flags&ast.SymbolFlagsClass != 0 && getCallOrNewExpression(c, symbol, node) != nil {
+ 					signatures = getSignaturesAtLocation(c, symbol, checker.SignatureKindConstruct, node)
+ 				}
+ 				if len(signatures) == 1 {
+@@ -1009,7 +1009,7 @@ func getSymbolAtLocationForQuickInfo(c *checker.Checker, node *ast.Node) *ast.Sy
+ func getSignaturesAtLocation(c *checker.Checker, symbol *ast.Symbol, kind checker.SignatureKind, node *ast.Node) []*checker.Signature {
+ 	signatures := c.GetSignaturesOfType(c.RemoveMissingOrUndefinedType(c.GetTypeOfSymbol(symbol)), kind)
+ 	if len(signatures) > 1 || len(signatures) == 1 && len(signatures[0].TypeParameters()) != 0 {
+-		if callNode := getCallOrNewExpression(node); callNode != nil {
++		if callNode := getCallOrNewExpression(c, symbol, node); callNode != nil {
+ 			// We have a call or new expression, return the resolved signature
+ 			return []*checker.Signature{c.GetResolvedSignature(callNode)}
+ 		}
+@@ -1017,15 +1017,29 @@ func getSignaturesAtLocation(c *checker.Checker, symbol *ast.Symbol, kind checke
+ 	return signatures
+ }
+ 
+-func getCallOrNewExpression(node *ast.Node) *ast.Node {
++func getCallOrNewExpression(c *checker.Checker, symbol *ast.Symbol, node *ast.Node) *ast.Node {
+ 	if ast.IsSourceFile(node) {
+ 		return nil
+ 	}
+-	if ast.IsPropertyAccessExpression(node.Parent) && node.Parent.Name() == node {
+-		node = node.Parent
++	expr := node
++	if ast.IsPropertyAccessExpression(expr.Parent) && expr.Parent.Name() == expr {
++		expr = expr.Parent
+ 	}
+-	if (ast.IsCallExpression(node.Parent) || ast.IsNewExpression(node.Parent)) && node.Parent.Expression() == node {
+-		return node.Parent
++	if (ast.IsCallExpression(expr.Parent) || ast.IsNewExpression(expr.Parent)) && expr.Parent.Expression() == expr {
++		if symbol != nil {
++			target := c.GetSymbolAtLocation(expr)
++			if target == nil || (target != symbol && checker.SkipAlias(target, c) != symbol) {
++				return nil
++			}
++			kind := checker.SignatureKindCall
++			if ast.IsNewExpression(expr.Parent) || expr.Kind == ast.KindSuperKeyword {
++				kind = checker.SignatureKindConstruct
++			}
++			if len(c.GetSignaturesOfType(c.GetNonNullableType(c.GetTypeAtLocation(expr)), kind)) == 0 {
++				return nil
++			}
++		}
++		return expr.Parent
+ 	}
+ 	return nil
+ }
