@@ -1,3 +1,4 @@
+Issue: https://github.com/microsoft/TypeScript/issues/66032
 ```ts
 const foo = {
 	fn: () => 'hello' as const,
